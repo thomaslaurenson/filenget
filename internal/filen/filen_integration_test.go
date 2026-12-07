@@ -22,15 +22,16 @@ import (
 // cannot.
 const networkEnv = "FILENGET_TEST_NETWORK"
 
-// The shares these tests run against, published from /public/filenget. Both
-// links and the checksums below describe the same two files; recreate the
-// shares and all of these constants change together.
+// The shares these tests run against, published from /public/filenget. The
+// folder link reaches every fixture below and the file link reaches
+// chunks.bin; recreate the shares and all of these constants change together.
 const (
 	folderLink = "https://drive.filen.io/f/fc725ed4-a559-4c33-99fe-645586e36e89#t_hNgrc6vavw0i9EnjAPyKUXJKEuO2J0"
-	fileLink   = "https://drive.filen.io/d/66cc6b61-8438-4599-a257-df5c5227c2fa#oTOCCbortnvQUXyuSjiwU28J5gpxeGDh"
+	fileLink   = "https://app.filen.io/f/89d0800c-f414-4e98-b7f6-913b71d514e6#6f544f4343626f72746e765155587975536a69775532384a3567707865474468"
 )
 
-// fixture is one file behind the shares, and what it must arrive as.
+// fixture is one file behind the shares, and what it must arrive as. name is
+// its path beneath the shared folder, with forward slashes.
 type fixture struct {
 	name   string
 	size   int64
@@ -39,9 +40,11 @@ type fixture struct {
 
 var (
 	// helloFixture is a single chunk; chunksFixture is deliberately larger than
-	// Filen's chunk size, so the loop that reassembles a file is exercised.
+	// Filen's chunk size, so the loop that reassembles a file is exercised;
+	// worldFixture sits in a subfolder.
 	helloFixture  = fixture{name: "hello.txt", size: 31, sha256: "f06048ab96a70363dacbdaf6edab83d1cb546790f99f3e9263fa64bb0fd8fc00"}
 	chunksFixture = fixture{name: "chunks.bin", size: 3145728, sha256: "e76a2372fcc8e6d36e3a9c015f2b9f1eda31d8469667bee9dac03f79c2812e8b"}
+	worldFixture  = fixture{name: "sub/world.txt", size: 31, sha256: "f06048ab96a70363dacbdaf6edab83d1cb546790f99f3e9263fa64bb0fd8fc00"}
 )
 
 func TestFetchFolderLink(t *testing.T) {
@@ -55,8 +58,8 @@ func TestFetchFolderLink(t *testing.T) {
 	if err := client.Fetch(t.Context(), &progress, dir, []string{folderLink}); err != nil {
 		t.Fatalf("Fetch returned error: %v", err)
 	}
-	for _, want := range []fixture{helloFixture, chunksFixture} {
-		assertFixture(t, filepath.Join(dir, want.name), want)
+	for _, want := range []fixture{helloFixture, chunksFixture, worldFixture} {
+		assertFixture(t, filepath.Join(dir, filepath.FromSlash(want.name)), want)
 	}
 
 	// A second run over the same destination must fetch nothing.
