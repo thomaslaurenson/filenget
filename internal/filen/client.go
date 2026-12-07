@@ -260,27 +260,54 @@ func (c *Client) folderFiles(ctx context.Context, link Link) ([]File, error) {
 }
 
 // post calls one gateway endpoint and decodes the data field of its reply
-// into out.
+// into out, retrying a failure that a further attempt could plausibly clear.
+// Every endpoint filenget calls only reads, so a repeated request is safe.
 func (c *Client) post(ctx context.Context, path string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("encode request for %q: %w", path, err)
 	}
+	var data json.RawMessage
+	err = withRetries(ctx, fmt.Sprintf("post %q", path), func() (bool, error) {
+		var retryable bool
+		var err error
+		data, retryable, err = c.postOnce(ctx, path, payload)
+		return retryable, err
+	})
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("decode reply from %q: %w", path, err)
+	}
+	return nil
+}
+
+// postOnce makes one call to a gateway endpoint and returns the data field of
+// its reply, reporting whether a failure is one a further attempt could clear.
+// A dropped connection is, and so is a server-side error or a 429 whose body is
+// not the API's envelope.
+//
+// A reply in the envelope is never retried, whatever its status code. It is
+// the API's own answer, such as a dead link, and asking again cannot change it.
+func (c *Client) postOnce(ctx context.Context, path string, payload []byte) (json.RawMessage, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.gateway+path, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("build request for %q: %w", path, err)
+		return nil, false, fmt.Errorf("build request for %q: %w", path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	response, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("post %q: %w", path, err)
+		// A cancelled run is not a transient failure: retrying it would wait
+		// out the backoff only to fail the same way.
+		return nil, ctx.Err() == nil, fmt.Errorf("post %q: %w", path, err)
 	}
 	defer response.Body.Close()
 
 	reply, err := io.ReadAll(response.Body)
 	if err != nil {
-		return fmt.Errorf("read reply from %q: %w", path, err)
+		return nil, ctx.Err() == nil, fmt.Errorf("read reply from %q: %w", path, err)
 	}
 	var envelope struct {
 		Status  bool            `json:"status"`
@@ -290,18 +317,17 @@ func (c *Client) post(ctx context.Context, path string, body, out any) error {
 	// Decode before looking at the status code: the API reports a dead or
 	// unknown link in this envelope, and its message says more than the code.
 	if err := json.Unmarshal(reply, &envelope); err != nil {
-		return fmt.Errorf("post %q: http %s: %w", path, response.Status, err)
+		retryable := response.StatusCode >= http.StatusInternalServerError ||
+			response.StatusCode == http.StatusTooManyRequests
+		return nil, retryable, fmt.Errorf("post %q: http %s: %w", path, response.Status, err)
 	}
 	if !envelope.Status {
-		return fmt.Errorf("post %q: %s", path, envelope.Message)
+		return nil, false, fmt.Errorf("post %q: %s", path, envelope.Message)
 	}
 	// A success carrying no data would otherwise reach the caller as a complaint
 	// about truncated JSON, which names neither the endpoint nor what was wrong.
 	if len(envelope.Data) == 0 || bytes.Equal(envelope.Data, []byte("null")) {
-		return fmt.Errorf("post %q: reply carried no data", path)
+		return nil, false, fmt.Errorf("post %q: reply carried no data", path)
 	}
-	if err := json.Unmarshal(envelope.Data, out); err != nil {
-		return fmt.Errorf("decode reply from %q: %w", path, err)
-	}
-	return nil
+	return envelope.Data, false, nil
 }

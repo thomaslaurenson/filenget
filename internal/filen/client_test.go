@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -121,6 +122,118 @@ func TestFilesReportsGatewayFailure(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// faultyGateway serves inner behind a handler that answers the first faults
+// requests to the folder link info endpoint with fault, and counts every
+// request to that endpoint in calls.
+func faultyGateway(t *testing.T, inner http.Handler, faults int32, fault func(w http.ResponseWriter), calls *atomic.Int32) *httptest.Server {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == dirLinkInfoPath && calls.Add(1) <= faults {
+			fault(w)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestFilesRetriesATransientGatewayFailure(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		fault func(w http.ResponseWriter)
+	}{
+		{
+			name: "a server error whose body is not the envelope",
+			fault: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				w.Write([]byte("<html>unavailable</html>"))
+			},
+		},
+		{
+			name:  "too many requests",
+			fault: func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) },
+		},
+		{
+			name: "a dropped connection",
+			fault: func(w http.ResponseWriter) {
+				// A handler cannot fail the test, so a hijack that does not
+				// happen leaves an empty 200, which is not retried and fails
+				// the assertions below instead.
+				if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+					conn.Close()
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			share := newShareServer(t, testFolderKey, []testFile{
+				{name: "first.bin", key: testFileKey, data: []byte("contents")},
+			})
+			var calls atomic.Int32
+			server := faultyGateway(t, share.Config.Handler, 1, tc.fault, &calls)
+
+			files, err := newTestClient(server).Files(t.Context(), Link{Kind: FolderLink, UUID: "share", Key: testFolderKey})
+			if err != nil {
+				t.Fatalf("Files returned error: %v", err)
+			}
+			if len(files) != 1 {
+				t.Errorf("Files returned %d files, want 1", len(files))
+			}
+			if n := calls.Load(); n != 2 {
+				t.Errorf("gateway was asked %d times, want 2", n)
+			}
+		})
+	}
+}
+
+func TestFilesGivesUpOnAPersistentGatewayFailure(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := faultyGateway(t, http.NotFoundHandler(), requestAttempts+1, func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusBadGateway)
+	}, &calls)
+
+	if _, err := newTestClient(server).Files(t.Context(), Link{Kind: FolderLink, UUID: "share", Key: testFolderKey}); err == nil {
+		t.Fatal("Files returned nil error")
+	}
+	if n := calls.Load(); n != requestAttempts {
+		t.Errorf("gateway was asked %d times, want %d", n, requestAttempts)
+	}
+}
+
+func TestFilesDoesNotRetryAnAnswerFromTheAPI(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		status int
+	}{
+		{name: "sent as a success", status: http.StatusOK},
+		{name: "sent as a server error", status: http.StatusInternalServerError},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			server := faultyGateway(t, http.NotFoundHandler(), requestAttempts, func(w http.ResponseWriter) {
+				w.WriteHeader(tc.status)
+				w.Write([]byte(`{"status":false,"message":"link not found"}`))
+			}, &calls)
+
+			if _, err := newTestClient(server).Files(t.Context(), Link{Kind: FolderLink, UUID: "share", Key: testFolderKey}); err == nil {
+				t.Fatal("Files returned nil error")
+			}
+			if n := calls.Load(); n != 1 {
+				t.Errorf("gateway was asked %d times, want 1", n)
 			}
 		})
 	}

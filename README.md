@@ -56,7 +56,7 @@ The new web app [swaps the letters][eras]. Its links are the only ones with the 
 
 A file already at the destination is left alone, so running the same command again picks up whatever a previous run did not reach; a file interrupted part-way through is fetched again from the start. One whose size differs from the shared file is reported as a failure rather than replaced. Each download is written to a `.part` file and renamed only once every chunk has arrived and the decrypted byte count matches the size the metadata promised, so a partial file is never mistaken for a complete one.
 
-A file that fails does not abandon the ones behind it: every link is attempted and the failures reported together. Chunks are fetched several at a time, and one lost to a dropped connection or a server-side error is retried.
+A file that fails does not abandon the ones behind it: every link is attempted and the failures reported together. Chunks are fetched several at a time, and any request to Filen lost to a dropped connection or a server-side error is retried.
 
 One line per file goes to stderr and stdout stays empty, so `filenget testdata <link> > out.txt` leaves `out.txt` empty and a script can rely on the exit code alone.
 

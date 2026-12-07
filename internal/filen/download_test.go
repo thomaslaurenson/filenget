@@ -346,8 +346,8 @@ func TestDownloadGivesUpOnAPersistentChunkFailure(t *testing.T) {
 	if err := client.Download(t.Context(), file, target); err == nil {
 		t.Fatal("Download returned nil error")
 	}
-	if n := attempts.Load(); n != chunkAttempts {
-		t.Errorf("egest was asked %d times, want %d", n, chunkAttempts)
+	if n := attempts.Load(); n != requestAttempts {
+		t.Errorf("egest was asked %d times, want %d", n, requestAttempts)
 	}
 	assertNoPartFile(t, target)
 }

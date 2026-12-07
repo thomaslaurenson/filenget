@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"time"
 )
 
 const (
@@ -29,13 +28,6 @@ const (
 	// written in the order the file needs them whatever order they arrive in,
 	// so this decides only how far ahead the fetching may run.
 	chunkConcurrency = 8
-
-	// chunkAttempts is how many times one chunk is fetched before the download
-	// gives up, so a dropped connection does not cost every chunk already read.
-	chunkAttempts = 3
-
-	// retryBackoff is the wait before a second attempt, doubled for each after.
-	retryBackoff = 500 * time.Millisecond
 
 	// maxChunkBody bounds one encrypted chunk: a full chunk of plaintext plus
 	// the nonce and tag wrapped around it. Reading a body without a bound would
@@ -190,34 +182,19 @@ func (c *Client) writeChunks(ctx context.Context, f File, path string) (_ string
 // chunk fetches one encrypted chunk and decrypts it under the file's own key,
 // retrying a failure that a further attempt could plausibly clear.
 func (c *Client) chunk(ctx context.Context, f File, index int) ([]byte, error) {
-	backoff := retryBackoff
-	var lastErr error
-	for attempt := range chunkAttempts {
+	var plaintext []byte
+	err := withRetries(ctx, fmt.Sprintf("%q: chunk %d", f.Name, index), func() (bool, error) {
 		body, retryable, err := c.fetchChunk(ctx, f, index)
-		if err == nil {
-			plaintext, derr := decryptChunk(body, f.Key)
-			if derr != nil {
-				return nil, fmt.Errorf("%q: chunk %d: %w", f.Name, index, derr)
-			}
-			return plaintext, nil
+		if err != nil {
+			return retryable, err
 		}
-		if !retryable {
-			return nil, err
+		plaintext, err = decryptChunk(body, f.Key)
+		if err != nil {
+			return false, fmt.Errorf("%q: chunk %d: %w", f.Name, index, err)
 		}
-		lastErr = err
-		if attempt == chunkAttempts-1 {
-			break
-		}
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, fmt.Errorf("%q: chunk %d: %w", f.Name, index, ctx.Err())
-		case <-timer.C:
-		}
-		backoff *= 2
-	}
-	return nil, lastErr
+		return false, nil
+	})
+	return plaintext, err
 }
 
 // fetchChunk makes one attempt at retrieving an encrypted chunk, reporting
