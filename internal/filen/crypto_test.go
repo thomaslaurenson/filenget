@@ -50,7 +50,7 @@ func TestDecryptMetadataRejects(t *testing.T) {
 		wantUnsupported bool
 	}{
 		{name: "version 3, which the SDK defines and this does not", metadata: "003abcdefghijkl", wantUnsupported: true},
-		{name: "version 1", metadata: "001abcdefghijkl", wantUnsupported: true},
+		{name: "version 1, OpenSSL's salted format", metadata: "U2FsdGVkX1+abcdefghijkl", wantUnsupported: true},
 		{name: "too short for a version marker", metadata: "00"},
 		{name: "too short for a nonce", metadata: "002short"},
 		{name: "ciphertext is not base64", metadata: "002" + testNonce + "not base64!"},
