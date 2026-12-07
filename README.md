@@ -4,7 +4,7 @@
 
 ![Release Version](https://img.shields.io/github/v/release/thomaslaurenson/filenget?style=flat&logo=github) ![Release downloads](https://img.shields.io/github/downloads/thomaslaurenson/filenget/total?style=flat&label=downloads&logo=github)
 
-![Go Version](https://img.shields.io/github/go-mod/go-version/thomaslaurenson/filenget?style=flat&logo=go) ![Code Coverage](https://img.shields.io/badge/Coverage-91.6%25-blue?style=flat&logo=go)
+![Go Version](https://img.shields.io/github/go-mod/go-version/thomaslaurenson/filenget?style=flat&logo=go) ![Code Coverage](https://img.shields.io/badge/Coverage-92.1%25-blue?style=flat&logo=go)
 
 Download and decrypt the files behind a Filen public share link, from the command line.
 
