@@ -34,6 +34,11 @@ const (
 // than relaying a complaint about a credential that was never sent.
 var ErrPasswordProtected = errors.New("password-protected links are not supported")
 
+// ErrDownloadsDisabled reports a share whose owner has turned downloads off.
+// The API still serves the chunks, so the setting is the owner's request rather
+// than an access control. It is honoured the way Filen's own apps honour it.
+var ErrDownloadsDisabled = errors.New("the owner has turned downloads off for this link")
+
 // File is one file behind a share link: its decrypted name and size, the key
 // its chunks are encrypted with, and where those chunks are served from.
 type File struct {
@@ -69,6 +74,26 @@ func (n *looseInt) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	return fmt.Errorf("%s is not a non-negative number", data)
+}
+
+// downloadSetting is the owner's "allow downloads" setting on a link. Its zero
+// value allows them, which is what a reply without the field means. The info
+// replies send a boolean and the status reply sends 0 or 1, so both are read.
+type downloadSetting struct{ disabled bool }
+
+// UnmarshalJSON reads true, false, 1 or 0. A null leaves the setting as it was,
+// as the encoding/json convention for Unmarshalers asks.
+func (d *downloadSetting) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true", "1":
+		d.disabled = false
+	case "false", "0":
+		d.disabled = true
+	case "null":
+	default:
+		return fmt.Errorf("download setting %s is not a boolean, 0 or 1", data)
+	}
+	return nil
 }
 
 // location says where a file's chunks live, in the shape every reply uses.
@@ -133,8 +158,9 @@ func (c *Client) Files(ctx context.Context, link Link) ([]File, error) {
 func (c *Client) linkedFile(ctx context.Context, link Link) ([]File, error) {
 	var info struct {
 		location
-		Name string `json:"name"`
-		Size string `json:"size"`
+		Name        string          `json:"name"`
+		Size        string          `json:"size"`
+		DownloadBtn downloadSetting `json:"downloadBtn"`
 	}
 	body := map[string]string{"uuid": link.UUID, "password": noPassword}
 	if err := c.post(ctx, fileLinkInfoPath, body, &info); err != nil {
@@ -145,6 +171,9 @@ func (c *Client) linkedFile(ctx context.Context, link Link) ([]File, error) {
 			return nil, fmt.Errorf("file link %q: %w", link.UUID, ErrPasswordProtected)
 		}
 		return nil, err
+	}
+	if info.DownloadBtn.disabled {
+		return nil, fmt.Errorf("file link %q: %w", link.UUID, ErrDownloadsDisabled)
 	}
 	name, err := decryptMetadata(info.Name, link.Key)
 	if err != nil {
@@ -178,15 +207,19 @@ func (c *Client) needsPassword(ctx context.Context, uuid string) bool {
 // that carries the file's own key.
 func (c *Client) folderFiles(ctx context.Context, link Link) ([]File, error) {
 	var root struct {
-		Parent      string `json:"parent"`
-		Metadata    string `json:"metadata"`
-		HasPassword bool   `json:"hasPassword"`
+		Parent      string          `json:"parent"`
+		Metadata    string          `json:"metadata"`
+		HasPassword bool            `json:"hasPassword"`
+		DownloadBtn downloadSetting `json:"downloadBtn"`
 	}
 	if err := c.post(ctx, dirLinkInfoPath, map[string]string{"uuid": link.UUID}, &root); err != nil {
 		return nil, err
 	}
 	if root.HasPassword {
 		return nil, fmt.Errorf("folder link %q: %w", link.UUID, ErrPasswordProtected)
+	}
+	if root.DownloadBtn.disabled {
+		return nil, fmt.Errorf("folder link %q: %w", link.UUID, ErrDownloadsDisabled)
 	}
 	// The folder's own metadata is sealed with the same key as its files'.
 	// Opening it first fails a wrong key once, here, rather than once for

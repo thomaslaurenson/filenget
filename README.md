@@ -85,6 +85,6 @@ filenget testdata https://app.filen.io/#/f/<uuid>%23<key> https://app.filen.io/#
 
 ## Supported shares
 
-Only version 2 metadata and file data are implemented, which is what Filen's SDK describes for the links in circulation. Version 3 exists there, with hex keys and a `003` marker, and a share using it is rejected by name rather than guessed at. Password-protected links are not supported, and are rejected by name too.
+Only version 2 metadata and file data are implemented, which is what Filen's SDK describes for the links in circulation. Version 3 exists there, with hex keys and a `003` marker, and a share using it is rejected by name rather than guessed at. Password-protected links are not supported, and are rejected by name too. A link whose owner has turned downloads off is refused, as Filen's own apps refuse it.
 
 The implementation follows Filen's open-source SDK, `filen-sdk-rs/src/crypto/v2.rs` in [FilenCloudDienste/filen-rs](https://github.com/FilenCloudDienste/filen-rs). Metadata is decrypted with AES-256-GCM under a key stretched by PBKDF2-SHA512, and each chunk with AES-256-GCM under the file's own key. GCM authenticates before it returns anything, so the wrong key fails outright rather than writing a file of rubbish.

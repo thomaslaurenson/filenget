@@ -389,6 +389,82 @@ func TestFilesReportsAPasswordProtectedLink(t *testing.T) {
 	}
 }
 
+func TestFilesReportsDownloadsDisabled(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		kind  Kind
+		reply string
+	}{
+		{
+			name:  "a folder link",
+			kind:  FolderLink,
+			reply: `{"status":true,"data":{"parent":"p","downloadBtn":false}}`,
+		},
+		{
+			name:  "a folder link with the setting sent as a number",
+			kind:  FolderLink,
+			reply: `{"status":true,"data":{"parent":"p","downloadBtn":0}}`,
+		},
+		{
+			name:  "a file link",
+			kind:  FileLink,
+			reply: `{"status":true,"data":{"uuid":"u","downloadBtn":false}}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Write([]byte(tc.reply))
+			}))
+			t.Cleanup(server.Close)
+
+			_, err := newTestClient(server).Files(t.Context(), Link{Kind: tc.kind, UUID: "share", Key: testFolderKey})
+			if !errors.Is(err, ErrDownloadsDisabled) {
+				t.Errorf("Files error = %v, want ErrDownloadsDisabled", err)
+			}
+		})
+	}
+}
+
+func TestDownloadSetting(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		json         string
+		wantDisabled bool
+		wantErr      bool
+	}{
+		{name: "true", json: `{"downloadBtn":true}`},
+		{name: "one", json: `{"downloadBtn":1}`},
+		{name: "false", json: `{"downloadBtn":false}`, wantDisabled: true},
+		{name: "zero", json: `{"downloadBtn":0}`, wantDisabled: true},
+		{name: "missing allows downloads", json: `{}`},
+		{name: "null allows downloads", json: `{"downloadBtn":null}`},
+		{name: "a string", json: `{"downloadBtn":"false"}`, wantErr: true},
+		{name: "another number", json: `{"downloadBtn":2}`, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got struct {
+				DownloadBtn downloadSetting `json:"downloadBtn"`
+			}
+			err := json.Unmarshal([]byte(tc.json), &got)
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("unmarshal %s = %+v, want an error", tc.json, got)
+				}
+				return
+			}
+			if err != nil || got.DownloadBtn.disabled != tc.wantDisabled {
+				t.Errorf("unmarshal %s disabled = %v (%v), want %v", tc.json, got.DownloadBtn.disabled, err, tc.wantDisabled)
+			}
+		})
+	}
+}
+
 func TestFilesReportsAFileLinkFailureThatIsNotAPassword(t *testing.T) {
 	t.Parallel()
 	// The password endpoint says there is none, so the original complaint is
