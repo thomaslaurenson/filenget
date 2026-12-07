@@ -77,14 +77,15 @@ func (c *Client) Fetch(ctx context.Context, progress io.Writer, dir string, link
 // returns what it wrote, or nil when it wrote nothing. written is what the run
 // has written so far.
 func (c *Client) fetchOne(ctx context.Context, progress io.Writer, dir string, f File, written []fs.FileInfo) (fs.FileInfo, error) {
-	// The name comes from metadata written by whoever made the share, so it is
-	// used as it is spelled or not at all. Reducing "a/b.txt" to "b.txt"
-	// would keep the file inside the destination, but lets two files in one
-	// share land on the same name.
-	if !usableName(f.Name) {
-		return nil, fmt.Errorf("file name %q is not usable", f.Name)
+	// The name and its folders come from metadata written by whoever made the
+	// share, so each is used as it is spelled or not at all. Reducing "a/b.txt"
+	// to "b.txt" would keep the file inside the destination, but lets two
+	// files in one share land on the same name. Each is checked on its own,
+	// since a folder named ".." is as much an escape as a file named so.
+	if !usableName(f.Name) || slices.ContainsFunc(f.Dir, func(name string) bool { return !usableName(name) }) {
+		return nil, fmt.Errorf("file path %q is not usable", f.Path())
 	}
-	target := filepath.Join(dir, f.Name)
+	target := filepath.Join(append(append([]string{dir}, f.Dir...), f.Name)...)
 	// Only absence means there is work to do. Any other answer is a fault worth
 	// reporting here, where the path is known, rather than further in.
 	switch info, err := os.Stat(target); {
@@ -99,12 +100,17 @@ func (c *Client) fetchOne(ctx context.Context, progress io.Writer, dir string, f
 		if !info.Mode().IsRegular() || info.Size() != f.Size {
 			return nil, fmt.Errorf("%q: %w", target, errNotTheSharedFile)
 		}
-		fmt.Fprintf(progress, "[*] %s: already present\n", f.Name)
+		fmt.Fprintf(progress, "[*] %s: already present\n", f.Path())
 		return nil, nil
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, fmt.Errorf("stat %q: %w", target, err)
 	}
-	fmt.Fprintf(progress, "[*] %s: fetching %d bytes in %d chunk(s)\n", f.Name, f.Size, f.Chunks)
+	// Only the folders a file needs are created, so an empty folder in the
+	// share leaves nothing behind
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return nil, fmt.Errorf("create %q: %w", filepath.Dir(target), err)
+	}
+	fmt.Fprintf(progress, "[*] %s: fetching %d bytes in %d chunk(s)\n", f.Path(), f.Size, f.Chunks)
 	if err := c.Download(ctx, f, target); err != nil {
 		return nil, err
 	}

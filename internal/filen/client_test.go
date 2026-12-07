@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,89 @@ func TestFilesFolderLink(t *testing.T) {
 		if got[i].Chunks != want.chunkCount() {
 			t.Errorf("file %d chunks = %d, want %d", i, got[i].Chunks, want.chunkCount())
 		}
+	}
+}
+
+func TestFilesFolderLinkDescendsIntoSubfolders(t *testing.T) {
+	t.Parallel()
+	files := []testFile{
+		{name: "top.bin", key: testFileKey, data: []byte("top")},
+		{name: "a.bin", dir: []string{"sub"}, key: testFileKey, data: []byte("a")},
+		{name: "b.bin", dir: []string{"sub", "deeper"}, key: testFileKey, data: []byte("b")},
+	}
+	server := newShareServer(t, testFolderKey, files)
+
+	got, err := newTestClient(server).Files(t.Context(), Link{Kind: FolderLink, UUID: "share", Key: testFolderKey})
+	if err != nil {
+		t.Fatalf("Files returned error: %v", err)
+	}
+	if len(got) != len(files) {
+		t.Fatalf("Files returned %d files, want %d", len(got), len(files))
+	}
+	for i, want := range files {
+		if got[i].Name != want.name || !slices.Equal(got[i].Dir, want.dir) {
+			t.Errorf("file %d = %q in %q, want %q in %q", i, got[i].Name, got[i].Dir, want.name, want.dir)
+		}
+	}
+}
+
+func TestFilesReportsAFileItCannotPlace(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		folders []map[string]any
+		parent  string
+	}{
+		{
+			name:   "a parent outside the share",
+			parent: "elsewhere",
+		},
+		{
+			name: "folders whose parents loop",
+			folders: []map[string]any{
+				{"uuid": "a", "parent": "b", "name": encryptMetadata(t, `{"name":"a"}`, testFolderKey)},
+				{"uuid": "b", "parent": "a", "name": encryptMetadata(t, `{"name":"b"}`, testFolderKey)},
+			},
+			parent: "a",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := newTreeServer(t, tc.folders,
+				fileRecord(t, "lost", "lost.bin", tc.parent),
+				fileRecord(t, "good", "good.bin", testRoot),
+			)
+
+			files, err := newTestClient(server).Files(t.Context(), Link{Kind: FolderLink, UUID: "share", Key: testFolderKey})
+			if err == nil {
+				t.Error("Files returned nil error")
+			}
+			if len(files) != 1 || files[0].Name != "good.bin" {
+				t.Errorf("Files = %+v, want only good.bin", files)
+			}
+		})
+	}
+}
+
+func TestFilesReportsAnUnreadableFolderOnce(t *testing.T) {
+	t.Parallel()
+	server := newTreeServer(t, []map[string]any{
+		{"uuid": "locked", "name": encryptMetadata(t, `{"name":"locked"}`, "another-key")},
+		{"uuid": "inner", "parent": "locked", "name": encryptMetadata(t, `{"name":"inner"}`, testFolderKey)},
+	},
+		fileRecord(t, "one", "one.bin", "locked"),
+		fileRecord(t, "two", "two.bin", "inner"),
+		fileRecord(t, "good", "good.bin", testRoot),
+	)
+
+	files, err := newTestClient(server).Files(t.Context(), Link{Kind: FolderLink, UUID: "share", Key: testFolderKey})
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok || len(joined.Unwrap()) != 1 {
+		t.Errorf("Files error = %v, want the folder reported once and nothing beneath it", err)
+	}
+	if len(files) != 1 || files[0].Name != "good.bin" {
+		t.Errorf("Files = %+v, want only good.bin", files)
 	}
 }
 
@@ -249,20 +333,20 @@ func newServerWithAnUnreadableFile(t *testing.T) *httptest.Server {
 		t.Fatalf("encode metadata: %v", err)
 	}
 	dirInfo := envelope(t, map[string]string{
-		"parent":   "parent-uuid",
+		"parent":   testRoot,
 		"metadata": encryptMetadata(t, `{"name":"share"}`, testFolderKey),
 	})
-	dirContent := envelope(t, map[string]any{"files": []map[string]any{
+	dirContent := listingReply(t, testFolderKey, nil, []map[string]any{
 		{"uuid": "bad", "region": testRegion, "bucket": testBucket, "chunks": 1, "version": dataVersion,
 			"metadata": encryptMetadata(t, "{}", "another-key")},
 		{"uuid": "good", "region": testRegion, "bucket": testBucket, "chunks": 1, "version": dataVersion,
 			"metadata": encryptMetadata(t, string(good), testFolderKey)},
-	}})
+	})
 	chunk := encryptChunk(t, []byte("kept"), testFileKey)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+dirLinkInfoPath, func(w http.ResponseWriter, _ *http.Request) { w.Write(dirInfo) })
-	mux.HandleFunc("POST "+dirLinkContentPath, func(w http.ResponseWriter, _ *http.Request) { w.Write(dirContent) })
+	mux.HandleFunc("POST "+dirLinkDownloadPath, func(w http.ResponseWriter, _ *http.Request) { w.Write(dirContent) })
 	mux.HandleFunc("GET /{region}/{bucket}/good/0", func(w http.ResponseWriter, _ *http.Request) { w.Write(chunk) })
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -286,15 +370,32 @@ func TestFilesListsPastAnUnreadableFile(t *testing.T) {
 // test that needs the reply in a shape newShareServer does not write.
 func newListingServer(t *testing.T, records ...map[string]any) *httptest.Server {
 	t.Helper()
+	return newTreeServer(t, nil, records...)
+}
+
+// fileRecord builds a listing row for a four-byte file in the folder parent.
+func fileRecord(t *testing.T, uuid, name, parent string) map[string]any {
+	t.Helper()
+	blob := `{"name":"` + name + `","size":4,"key":"` + testFileKey + `"}`
+	return map[string]any{
+		"uuid": uuid, "region": testRegion, "bucket": testBucket, "chunks": 1, "version": dataVersion,
+		"parent": parent, "metadata": encryptMetadata(t, blob, testFolderKey),
+	}
+}
+
+// newTreeServer serves a folder share whose listing holds folders as well as
+// records.
+func newTreeServer(t *testing.T, folders []map[string]any, records ...map[string]any) *httptest.Server {
+	t.Helper()
 
 	dirInfo := envelope(t, map[string]string{
-		"parent":   "parent-uuid",
+		"parent":   testRoot,
 		"metadata": encryptMetadata(t, `{"name":"share"}`, testFolderKey),
 	})
-	dirContent := envelope(t, map[string]any{"files": records})
+	dirContent := listingReply(t, testFolderKey, folders, records)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+dirLinkInfoPath, func(w http.ResponseWriter, _ *http.Request) { w.Write(dirInfo) })
-	mux.HandleFunc("POST "+dirLinkContentPath, func(w http.ResponseWriter, _ *http.Request) { w.Write(dirContent) })
+	mux.HandleFunc("POST "+dirLinkDownloadPath, func(w http.ResponseWriter, _ *http.Request) { w.Write(dirContent) })
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
@@ -391,7 +492,7 @@ func TestFilesReadsAChunkCountSentAsAString(t *testing.T) {
 func TestFilesRejectsUnsupportedMetadataVersion(t *testing.T) {
 	t.Parallel()
 	dirInfo := envelope(t, map[string]string{
-		"parent":   "parent-uuid",
+		"parent":   testRoot,
 		"metadata": encryptMetadata(t, `{"name":"share"}`, testFolderKey),
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -400,7 +501,7 @@ func TestFilesRejectsUnsupportedMetadataVersion(t *testing.T) {
 			return
 		}
 		// Version 3 metadata, which the SDK defines with hex keys.
-		w.Write([]byte(`{"status":true,"data":{"files":[{"uuid":"u","metadata":"003nonce1234567AAAA"}]}}`))
+		w.Write([]byte(`{"status":true,"data":{"folders":[],"files":[{"uuid":"u","parent":"` + testRoot + `","metadata":"003nonce1234567AAAA"}]}}`))
 	}))
 	t.Cleanup(server.Close)
 

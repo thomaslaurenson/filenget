@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -27,11 +29,15 @@ const (
 	testFolderKey = "folder-link-key"
 	testRegion    = "de-1"
 	testBucket    = "filen-1"
+	// testRoot is the uuid of the shared folder in every fake share.
+	testRoot = "parent-uuid"
 )
 
-// testFile is one file a fake share holds.
+// testFile is one file a fake share holds, in the folders dir names beneath
+// the shared one.
 type testFile struct {
 	name string
+	dir  []string
 	key  string
 	data []byte
 }
@@ -85,8 +91,23 @@ func newShareServer(t *testing.T, folderKey string, files []testFile) *httptest.
 	t.Helper()
 
 	records := make([]map[string]any, 0, len(files))
+	var folders []map[string]any
+	folderUUIDs := map[string]bool{}
 	chunks := make(map[string][]byte)
 	for i, f := range files {
+		parent := testRoot
+		for depth := range f.dir {
+			uuid := "folder-" + strings.Join(f.dir[:depth+1], "/")
+			if !folderUUIDs[uuid] {
+				folderUUIDs[uuid] = true
+				folders = append(folders, map[string]any{
+					"uuid":   uuid,
+					"parent": parent,
+					"name":   encryptMetadata(t, `{"name":"`+f.dir[depth]+`"}`, folderKey),
+				})
+			}
+			parent = uuid
+		}
 		blob, err := json.Marshal(map[string]any{"name": f.name, "size": len(f.data), "key": f.key})
 		if err != nil {
 			t.Fatalf("encode metadata for %q: %v", f.name, err)
@@ -100,6 +121,7 @@ func newShareServer(t *testing.T, folderKey string, files []testFile) *httptest.
 			"bucket":   testBucket,
 			"chunks":   f.chunkCount(),
 			"version":  dataVersion,
+			"parent":   parent,
 			"metadata": encryptMetadata(t, string(blob), folderKey),
 		})
 		for index := range f.chunkCount() {
@@ -109,9 +131,9 @@ func newShareServer(t *testing.T, folderKey string, files []testFile) *httptest.
 		}
 	}
 
-	dirContent := envelope(t, map[string]any{"files": records})
+	dirContent := listingReply(t, folderKey, folders, records)
 	dirInfo := envelope(t, map[string]string{
-		"parent":   "parent-uuid",
+		"parent":   testRoot,
 		"metadata": encryptMetadata(t, `{"name":"share"}`, folderKey),
 	})
 
@@ -130,7 +152,7 @@ func newShareServer(t *testing.T, folderKey string, files []testFile) *httptest.
 	mux.HandleFunc("POST "+dirLinkInfoPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write(dirInfo)
 	})
-	mux.HandleFunc("POST "+dirLinkContentPath, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST "+dirLinkDownloadPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write(dirContent)
 	})
 	mux.HandleFunc("POST "+fileLinkInfoPath, func(w http.ResponseWriter, _ *http.Request) {
@@ -148,6 +170,25 @@ func newShareServer(t *testing.T, folderKey string, files []testFile) *httptest.
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
+}
+
+// listingReply builds the recursive listing a folder link is read through:
+// the shared folder's own row, then folders and files. A file or folder with no
+// parent is placed directly inside the shared folder.
+func listingReply(t *testing.T, folderKey string, folders, files []map[string]any) []byte {
+	t.Helper()
+
+	rows := []map[string]any{{
+		"uuid":   testRoot,
+		"parent": baseParent,
+		"name":   encryptMetadata(t, `{"name":"share"}`, folderKey),
+	}}
+	for _, row := range append(slices.Clone(folders), files...) {
+		if _, ok := row["parent"]; !ok {
+			row["parent"] = testRoot
+		}
+	}
+	return envelope(t, map[string]any{"folders": append(rows, folders...), "files": files})
 }
 
 // envelope wraps data in the {status, message, data} reply the gateway sends.

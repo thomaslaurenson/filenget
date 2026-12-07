@@ -244,6 +244,76 @@ func TestFetchRejectsUnusableName(t *testing.T) {
 	}
 }
 
+func TestFetchRecreatesSubfolders(t *testing.T) {
+	t.Parallel()
+	files := []testFile{
+		{name: "top.bin", key: testFileKey, data: []byte("top")},
+		{name: "a.bin", dir: []string{"sub"}, key: testFileKey, data: []byte("a")},
+		{name: "b.bin", dir: []string{"sub", "deeper"}, key: testFileKey, data: bytes.Repeat([]byte("b"), testChunkSize+1)},
+	}
+	server := newShareServer(t, testFolderKey, files)
+	client := newTestClient(server)
+	dir := filepath.Join(t.TempDir(), "dest")
+	link := []string{shareLink(testFolderKey)}
+
+	var progress bytes.Buffer
+	if err := client.Fetch(t.Context(), &progress, dir, link); err != nil {
+		t.Fatalf("Fetch returned error: %v", err)
+	}
+	for _, want := range files {
+		target := filepath.Join(append(append([]string{dir}, want.dir...), want.name)...)
+		if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, want.data) {
+			t.Errorf("%q = %q (%v), want %q", target, got, err, want.data)
+		}
+	}
+	if !strings.Contains(progress.String(), "sub/deeper/b.bin") {
+		t.Errorf("progress = %q, want it to name a file by its path in the share", progress.String())
+	}
+
+	var second bytes.Buffer
+	if err := client.Fetch(t.Context(), &second, dir, link); err != nil {
+		t.Fatalf("second Fetch returned error: %v", err)
+	}
+	if strings.Contains(second.String(), "fetching") {
+		t.Errorf("second run progress = %q, want every file reported as present", second.String())
+	}
+}
+
+func TestFetchRejectsUnusableFolderName(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		dir  []string
+	}{
+		{name: "the parent directory", dir: []string{".."}},
+		{name: "the parent directory, deeper down", dir: []string{"sub", ".."}},
+		{name: "a name with a separator", dir: []string{"a/b"}},
+		{name: "an empty name", dir: []string{""}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := newShareServer(t, testFolderKey, []testFile{
+				{name: "escaped.bin", dir: tc.dir, key: testFileKey, data: []byte("unusable")},
+				{name: "good.bin", key: testFileKey, data: []byte("kept")},
+			})
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "dest")
+
+			err := newTestClient(server).Fetch(t.Context(), &bytes.Buffer{}, dir, []string{shareLink(testFolderKey)})
+			if err == nil || !strings.Contains(err.Error(), "not usable") {
+				t.Errorf("Fetch error = %v, want it to name the unusable path", err)
+			}
+			if _, err := os.Stat(filepath.Join(parent, "escaped.bin")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a file was written outside the destination (stat: %v)", err)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "good.bin")); err != nil || string(got) != "kept" {
+				t.Errorf("good.bin = %q (%v), want it written", got, err)
+			}
+		})
+	}
+}
+
 func TestFetchCarriesOnPastAFailedFile(t *testing.T) {
 	t.Parallel()
 	// The unusable name comes first, so only carrying on past it gets the

@@ -9,6 +9,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -22,7 +24,11 @@ const (
 	fileLinkInfoPath     = "/v3/file/link/info"
 	fileLinkPasswordPath = "/v3/file/link/password"
 	dirLinkInfoPath      = "/v3/dir/link/info"
-	dirLinkContentPath   = "/v3/dir/link/content"
+	dirLinkDownloadPath  = "/v3/dir/download/link"
+
+	// baseParent is the parent the recursive listing gives the shared folder's
+	// own row.
+	baseParent = "base"
 
 	// noPassword is what the API expects in the password field of a link that
 	// has none. An empty string is rejected; the literal word is not.
@@ -39,10 +45,15 @@ var ErrPasswordProtected = errors.New("password-protected links are not supporte
 // than an access control. It is honoured the way Filen's own apps honour it.
 var ErrDownloadsDisabled = errors.New("the owner has turned downloads off for this link")
 
-// File is one file behind a share link: its decrypted name and size, the key
-// its chunks are encrypted with, and where those chunks are served from.
+// File is one file behind a share link: its decrypted name and size, the
+// folders above it, the key its chunks are encrypted with, and where those
+// chunks are served from.
 type File struct {
-	Name    string
+	Name string
+	// Dir names the folders between the shared folder and the file, outermost
+	// first. It is empty for a file directly inside the shared folder and for
+	// the file behind a file link.
+	Dir     []string
 	Size    int64
 	Key     string
 	UUID    string
@@ -74,6 +85,13 @@ func (n *looseInt) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	return fmt.Errorf("%s is not a non-negative number", data)
+}
+
+// Path is where the file sits beneath the shared folder, with its folders
+// joined by forward slashes. It names the file in progress and errors; the
+// name and each folder are checked separately before anything is written.
+func (f File) Path() string {
+	return path.Join(append(slices.Clone(f.Dir), f.Name)...)
 }
 
 // downloadSetting is the owner's "allow downloads" setting on a link. Its zero
@@ -140,12 +158,14 @@ func New(httpClient *http.Client, gateway, egest string) *Client {
 }
 
 // Files lists every file the link reaches, with its metadata decrypted. A
-// folder link lists the files directly inside the folder; subfolders are not
-// descended.
+// folder link lists every file in the folder and its subfolders, each with the
+// folders above it.
 //
-// A file whose metadata cannot be read is left out and reported in the
-// returned error, alongside the files that could be read. A failure that stops
-// the listing as a whole returns no files.
+// A file whose metadata cannot be read, or that cannot be placed beneath the
+// shared folder, is left out and reported in the returned error, alongside the
+// files that could be read. So is a folder whose name cannot be read, once,
+// with everything beneath it left out. A failure that stops the listing as a
+// whole returns no files.
 func (c *Client) Files(ctx context.Context, link Link) ([]File, error) {
 	if link.Kind == FileLink {
 		return c.linkedFile(ctx, link)
@@ -227,19 +247,48 @@ func (c *Client) folderFiles(ctx context.Context, link Link) ([]File, error) {
 	if _, err := decryptMetadata(root.Metadata, link.Key); err != nil {
 		return nil, fmt.Errorf("folder link %q: %w", link.UUID, err)
 	}
-	var content struct {
+	var listing struct {
+		Folders []struct {
+			UUID   string `json:"uuid"`
+			Name   string `json:"name"`
+			Parent string `json:"parent"`
+		} `json:"folders"`
 		Files []struct {
 			location
+			Parent   string `json:"parent"`
 			Metadata string `json:"metadata"`
 		} `json:"files"`
 	}
-	body := map[string]string{"uuid": link.UUID, "password": noPassword, "parent": root.Parent}
-	if err := c.post(ctx, dirLinkContentPath, body, &content); err != nil {
+	// The recursive endpoint, rather than the one Filen's web app pages
+	// through a folder at a time with, returns everything beneath the link in
+	// one reply.
+	body := map[string]any{"uuid": link.UUID, "password": noPassword, "parent": root.Parent, "skipCache": false}
+	if err := c.post(ctx, dirLinkDownloadPath, body, &listing); err != nil {
 		return nil, err
 	}
-	files := make([]File, 0, len(content.Files))
 	var failures []error
-	for _, record := range content.Files {
+	tree := folderTree{root: root.Parent, folders: make(map[string]folderRow, len(listing.Folders))}
+	for _, row := range listing.Folders {
+		if row.Parent == baseParent {
+			continue
+		}
+		name, err := folderName(row.Name, link.Key)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("folder link %q: folder %q: %w", link.UUID, row.UUID, err))
+		}
+		tree.folders[row.UUID] = folderRow{name: name, parent: row.Parent, unreadable: err != nil}
+	}
+	files := make([]File, 0, len(listing.Files))
+	for _, record := range listing.Files {
+		dir, err := tree.path(record.Parent)
+		if errors.Is(err, errUnreadableFolder) {
+			// Already reported once, for the folder
+			continue
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("folder link %q: file %q: %w", link.UUID, record.UUID, err))
+			continue
+		}
 		blob, err := decryptMetadata(record.Metadata, link.Key)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("folder link %q: file %q: %w", link.UUID, record.UUID, err))
@@ -254,9 +303,71 @@ func (c *Client) folderFiles(ctx context.Context, link Link) ([]File, error) {
 			failures = append(failures, fmt.Errorf("folder link %q: file %q: metadata: %w", link.UUID, record.UUID, err))
 			continue
 		}
-		files = append(files, record.location.file(metadata.Name, int64(metadata.Size), metadata.Key))
+		file := record.location.file(metadata.Name, int64(metadata.Size), metadata.Key)
+		file.Dir = dir
+		files = append(files, file)
 	}
 	return files, errors.Join(failures...)
+}
+
+// folderName decrypts a folder's metadata, a JSON blob sealed with the link
+// key, and returns the name in it.
+func folderName(metadata, key string) (string, error) {
+	blob, err := decryptMetadata(metadata, key)
+	if err != nil {
+		return "", err
+	}
+	var folder struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(blob, &folder); err != nil {
+		return "", fmt.Errorf("metadata: %w", err)
+	}
+	return folder.Name, nil
+}
+
+// errUnreadableFolder reports a file beneath a folder whose name could not be
+// read, which has already been reported for the folder itself.
+var errUnreadableFolder = errors.New("beneath a folder whose name cannot be read")
+
+// folderRow is one folder of a recursive listing, other than the shared one.
+type folderRow struct {
+	name       string
+	parent     string
+	unreadable bool
+}
+
+// folderTree places the rows of a recursive listing beneath the shared folder.
+type folderTree struct {
+	root    string
+	folders map[string]folderRow
+}
+
+// path returns the names of the folders from the shared folder down to the
+// folder uuid, outermost first.
+//
+// The chain of parents comes from the server, so it is checked rather than
+// trusted: one that leaves the listing, or loops, is an error rather than a
+// file placed somewhere it was never shared from.
+func (t folderTree) path(uuid string) ([]string, error) {
+	var names []string
+	for uuid != t.root {
+		// A chain longer than there are folders has visited one twice
+		if len(names) > len(t.folders) {
+			return nil, errors.New("folder parents loop")
+		}
+		row, ok := t.folders[uuid]
+		if !ok {
+			return nil, fmt.Errorf("parent %q is not in the share", uuid)
+		}
+		if row.unreadable {
+			return nil, errUnreadableFolder
+		}
+		names = append(names, row.name)
+		uuid = row.parent
+	}
+	slices.Reverse(names)
+	return names, nil
 }
 
 // post calls one gateway endpoint and decodes the data field of its reply

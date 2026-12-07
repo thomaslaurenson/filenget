@@ -39,7 +39,7 @@ filenget <directory> <link>...
 filenget --version
 ```
 
-A link is a Filen public share link to a file or a folder, in any shape Filen's apps write one. A folder link fetches every file directly inside the folder under its own name; subfolders are not descended.
+A link is a Filen public share link to a file or a folder, in any shape Filen's apps write one. A folder link fetches every file in the folder and its subfolders, recreating the subfolders beneath the directory. An empty subfolder is not created.
 
 | Link | File | Folder | Written by |
 |---|---|---|---|

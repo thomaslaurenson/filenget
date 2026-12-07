@@ -41,10 +41,10 @@ const (
 // later run would mistake for a complete file.
 func (c *Client) Download(ctx context.Context, f File, path string) error {
 	if f.Version != dataVersion {
-		return fmt.Errorf("%q: file data version %d: %w", f.Name, f.Version, ErrUnsupportedVersion)
+		return fmt.Errorf("%q: file data version %d: %w", f.Path(), f.Version, ErrUnsupportedVersion)
 	}
 	if !chunksHoldSize(f.Chunks, f.Size, c.chunkSize) {
-		return fmt.Errorf("%q: %d chunk(s) cannot hold %d bytes", f.Name, f.Chunks, f.Size)
+		return fmt.Errorf("%q: %d chunk(s) cannot hold %d bytes", f.Path(), f.Chunks, f.Size)
 	}
 	part, err := c.writeChunks(ctx, f, path)
 	if err != nil {
@@ -167,9 +167,9 @@ func (c *Client) writeChunks(ctx context.Context, f File, path string) (_ string
 		// before blaming the file: a deadline reported as a size mismatch
 		// would name the wrong fault entirely.
 		if cerr := ctx.Err(); cerr != nil {
-			return "", fmt.Errorf("%q: %w", f.Name, cerr)
+			return "", fmt.Errorf("%q: %w", f.Path(), cerr)
 		}
-		return "", fmt.Errorf("%q: decrypted %d bytes, expected %d", f.Name, written, f.Size)
+		return "", fmt.Errorf("%q: decrypted %d bytes, expected %d", f.Path(), written, f.Size)
 	}
 	// Flushed before the rename, so a crash cannot leave a short file under the
 	// final name, which a later run would take as complete.
@@ -183,14 +183,14 @@ func (c *Client) writeChunks(ctx context.Context, f File, path string) (_ string
 // retrying a failure that a further attempt could plausibly clear.
 func (c *Client) chunk(ctx context.Context, f File, index int) ([]byte, error) {
 	var plaintext []byte
-	err := withRetries(ctx, fmt.Sprintf("%q: chunk %d", f.Name, index), func() (bool, error) {
+	err := withRetries(ctx, fmt.Sprintf("%q: chunk %d", f.Path(), index), func() (bool, error) {
 		body, retryable, err := c.fetchChunk(ctx, f, index)
 		if err != nil {
 			return retryable, err
 		}
 		plaintext, err = decryptChunk(body, f.Key)
 		if err != nil {
-			return false, fmt.Errorf("%q: chunk %d: %w", f.Name, index, err)
+			return false, fmt.Errorf("%q: chunk %d: %w", f.Path(), index, err)
 		}
 		return false, nil
 	})
@@ -208,30 +208,30 @@ func (c *Client) fetchChunk(ctx context.Context, f File, index int) ([]byte, boo
 		url.PathEscape(f.Region), url.PathEscape(f.Bucket), url.PathEscape(f.UUID), index)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, chunkURL, nil)
 	if err != nil {
-		return nil, false, fmt.Errorf("%q: chunk %d: %w", f.Name, index, err)
+		return nil, false, fmt.Errorf("%q: chunk %d: %w", f.Path(), index, err)
 	}
 	response, err := c.http.Do(req)
 	if err != nil {
 		// A cancelled run is not a transient failure: retrying it would wait
 		// out the backoff only to fail the same way.
-		return nil, ctx.Err() == nil, fmt.Errorf("%q: chunk %d: %w", f.Name, index, err)
+		return nil, ctx.Err() == nil, fmt.Errorf("%q: chunk %d: %w", f.Path(), index, err)
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
 		retryable := response.StatusCode >= http.StatusInternalServerError ||
 			response.StatusCode == http.StatusTooManyRequests
-		return nil, retryable, fmt.Errorf("%q: chunk %d: http %s", f.Name, index, response.Status)
+		return nil, retryable, fmt.Errorf("%q: chunk %d: http %s", f.Path(), index, response.Status)
 	}
 	// GCM authenticates a chunk as a whole, so it has to be held in full before
 	// any of it can be trusted. Read one byte past the limit, so a body too
 	// large to be a chunk is caught rather than quietly truncated to fit.
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxChunkBody+1))
 	if err != nil {
-		return nil, ctx.Err() == nil, fmt.Errorf("%q: chunk %d: %w", f.Name, index, err)
+		return nil, ctx.Err() == nil, fmt.Errorf("%q: chunk %d: %w", f.Path(), index, err)
 	}
 	if len(body) > maxChunkBody {
-		return nil, false, fmt.Errorf("%q: chunk %d: larger than a chunk can be", f.Name, index)
+		return nil, false, fmt.Errorf("%q: chunk %d: larger than a chunk can be", f.Path(), index)
 	}
 	return body, false, nil
 }
