@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 - 2026-12-08
+
+### Added
+
+- Fetch the subfolders of a folder link, recreating them in the destination
+
+### Changed
+
+- Refuse a link whose owner has turned downloads off
+
+### Fixed
+
+- Retry a request to Filen's API lost to a dropped connection or server error
+- Report a version 1 share by name rather than as an unknown version
+
 ## 0.3.0 - 2026-11-20
 
 ### Changed

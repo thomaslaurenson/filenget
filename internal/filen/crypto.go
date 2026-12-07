@@ -8,11 +8,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 const (
 	// metadataVersion is the marker a version 2 metadata string opens with.
 	metadataVersion = "002"
+	// v1MetadataPrefix opens version 1 metadata, which has no marker of its
+	// own: it is OpenSSL's salted format, and this is the base64 of "Salted__".
+	v1MetadataPrefix = "U2FsdGVk"
 	// dataVersion is the file data version whose chunk layout this package reads.
 	dataVersion = 2
 	// nonceLength is the GCM nonce, twelve characters of metadata or twelve
@@ -41,6 +45,11 @@ var ErrUnsupportedVersion = errors.New("unsupported version")
 func decryptMetadata(metadata, key string) ([]byte, error) {
 	if len(metadata) < len(metadataVersion) {
 		return nil, fmt.Errorf("metadata is %d bytes, too short for a version marker", len(metadata))
+	}
+	// Checked before the three-character marker, which would otherwise report
+	// version 1 as a version called "U2F"
+	if strings.HasPrefix(metadata, v1MetadataPrefix) {
+		return nil, fmt.Errorf("metadata version 1: %w", ErrUnsupportedVersion)
 	}
 	if version := metadata[:len(metadataVersion)]; version != metadataVersion {
 		return nil, fmt.Errorf("metadata version %q: %w", version, ErrUnsupportedVersion)

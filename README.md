@@ -4,7 +4,7 @@
 
 ![Release Version](https://img.shields.io/github/v/release/thomaslaurenson/filenget?style=flat&logo=github) ![Release downloads](https://img.shields.io/github/downloads/thomaslaurenson/filenget/total?style=flat&label=downloads&logo=github)
 
-![Go Version](https://img.shields.io/github/go-mod/go-version/thomaslaurenson/filenget?style=flat&logo=go) ![Code Coverage](https://img.shields.io/badge/Coverage-91.6%25-blue?style=flat&logo=go)
+![Go Version](https://img.shields.io/github/go-mod/go-version/thomaslaurenson/filenget?style=flat&logo=go) ![Code Coverage](https://img.shields.io/badge/Coverage-92.1%25-blue?style=flat&logo=go)
 
 Download and decrypt the files behind a Filen public share link, from the command line.
 
@@ -39,7 +39,7 @@ filenget <directory> <link>...
 filenget --version
 ```
 
-A link is a Filen public share link to a file or a folder, in any shape Filen's apps write one. A folder link fetches every file directly inside the folder under its own name; subfolders are not descended.
+A link is a Filen public share link to a file or a folder, in any shape Filen's apps write one. A folder link fetches every file in the folder and its subfolders, recreating the subfolders beneath the directory. An empty subfolder is not created.
 
 | Link | File | Folder | Written by |
 |---|---|---|---|
@@ -56,7 +56,7 @@ The new web app [swaps the letters][eras]. Its links are the only ones with the 
 
 A file already at the destination is left alone, so running the same command again picks up whatever a previous run did not reach; a file interrupted part-way through is fetched again from the start. One whose size differs from the shared file is reported as a failure rather than replaced. Each download is written to a `.part` file and renamed only once every chunk has arrived and the decrypted byte count matches the size the metadata promised, so a partial file is never mistaken for a complete one.
 
-A file that fails does not abandon the ones behind it: every link is attempted and the failures reported together. Chunks are fetched several at a time, and one lost to a dropped connection or a server-side error is retried.
+A file that fails does not abandon the ones behind it: every link is attempted and the failures reported together. Chunks are fetched several at a time, and any request to Filen lost to a dropped connection or a server-side error is retried.
 
 One line per file goes to stderr and stdout stays empty, so `filenget testdata <link> > out.txt` leaves `out.txt` empty and a script can rely on the exit code alone.
 
@@ -85,6 +85,6 @@ filenget testdata https://app.filen.io/#/f/<uuid>%23<key> https://app.filen.io/#
 
 ## Supported shares
 
-Only version 2 metadata and file data are implemented, which is what Filen's SDK describes for the links in circulation. Version 3 exists there, with hex keys and a `003` marker, and a share using it is rejected by name rather than guessed at. Password-protected links are not supported, and are rejected by name too.
+Only version 2 metadata and file data are implemented, which is what Filen's SDK describes for the links in circulation. Version 3 exists there, with hex keys and a `003` marker, and a share using it is rejected by name rather than guessed at. Password-protected links are not supported, and are rejected by name too. A link whose owner has turned downloads off is refused, as Filen's own apps refuse it.
 
 The implementation follows Filen's open-source SDK, `filen-sdk-rs/src/crypto/v2.rs` in [FilenCloudDienste/filen-rs](https://github.com/FilenCloudDienste/filen-rs). Metadata is decrypted with AES-256-GCM under a key stretched by PBKDF2-SHA512, and each chunk with AES-256-GCM under the file's own key. GCM authenticates before it returns anything, so the wrong key fails outright rather than writing a file of rubbish.
