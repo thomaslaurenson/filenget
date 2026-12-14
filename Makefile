@@ -6,8 +6,6 @@ VERSION   := $(shell git describe --tags --always --dirty --match 'v*' 2>/dev/nu
 LDFLAGS   := -s -w -X $(MODULE)/cmd.Version=$(VERSION)
 GOIMPORTS := go run golang.org/x/tools/cmd/goimports@latest -local $(MODULE)
 
-TAG ?= $(shell git describe --tags --abbrev=0 --match 'v*' 2>/dev/null)
-
 ##@ BUILD
 
 .PHONY: help
@@ -36,8 +34,7 @@ test_integration: ## Run the live-share tests too (needs FILENGET_TEST_NETWORK)
 
 .PHONY: test_coverage
 test_coverage: ## Run tests with a coverage report (internal/ only; cmd/ is wiring)
-	@go test -race -count=1 -tags=integration -coverpkg=./internal/... \
-		-coverprofile=coverage.out ./...
+	@go test -race -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=coverage.out ./...
 	@go tool cover -func=coverage.out
 	@rm coverage.out
 
@@ -49,7 +46,8 @@ format: ## Format all Go source and group imports
 
 .PHONY: check_format
 check_format: ## Fail if any file needs formatting
-	@out="$$($(GOIMPORTS) -l .)"; test -z "$$out" || { printf 'not formatted:\n%s\n' "$$out"; exit 1; }
+	@out="$$($(GOIMPORTS) -l .)"; \
+	test -z "$$out" || { printf 'Unformatted Go files:\n%s\n' "$$out" >&2; exit 1; }
 
 .PHONY: check_mod
 check_mod: ## Fail if go.mod/go.sum are not tidy
