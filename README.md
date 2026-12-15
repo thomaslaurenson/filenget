@@ -6,85 +6,105 @@
 
 ![Go Version](https://img.shields.io/github/go-mod/go-version/thomaslaurenson/filenget?style=flat&logo=go) ![Code Coverage](https://img.shields.io/badge/Coverage-92.1%25-blue?style=flat&logo=go)
 
-Download and decrypt the files behind a Filen public share link, from the command line.
+Download and decrypt the files behind a Filen public share link from the command line, so build scripts and CI can fetch shared files with no Filen account
 
-> filenget is an independent tool, not affiliated with or endorsed by Filen.
+## Overview
 
-Filen shares are end-to-end encrypted and the key lives in the link's URL fragment, which a browser never sends, so `curl` on a share link retrieves Filen's web app rather than the file. filenget does what that app does: it asks the public-link API where the file is, decrypts the metadata with the key from the fragment, then fetches and decrypts the chunks. Build scripts and CI can therefore fetch shared files with no Filen account.
+Filen shares are end-to-end encrypted, and the key lives in the link's URL fragment, which a browser never sends. So `curl` on a share link retrieves Filen's web app rather than the file. filenget does what that app does. It asks Filen's public-link API where the file is, decrypts the metadata with the key from the link, then fetches and decrypts the file.
+
+filenget is released for Linux, macOS and Windows. It reads every shape of link Filen's apps write, for a file or a folder, with the version 2 metadata the links in circulation use. Password-protected links and version 3 metadata are not supported, and filenget rejects them by name rather than guessing.
 
 ## Installation
 
-Download a pre-built binary from the [releases page](https://github.com/thomaslaurenson/filenget/releases). For an easier install, use the bash installer script:
+filenget is a single binary. Download one from the [releases page](https://github.com/thomaslaurenson/filenget/releases), or use the installer script:
 
 ```sh
 curl -fsSL https://github.com/thomaslaurenson/filenget/releases/latest/download/install.sh | bash
 ```
 
-Or the PowerShell installer script if on Windows:
+On Windows, use the PowerShell installer script:
 
-```ps
+```powershell
 irm https://github.com/thomaslaurenson/filenget/releases/latest/download/install.ps1 | iex
 ```
 
-Install from source:
+You can also install with Go:
 
 ```sh
 go install github.com/thomaslaurenson/filenget@latest
 ```
 
+To build from a clone, which needs the Go version named in `go.mod`, run `make build`. It writes the binary to `dist/filenget`.
+
 ## Usage
 
+### Fetch a share
+
+Use this to fetch everything behind a link into a directory. A folder link recreates its subfolders beneath the directory, and each file gets one line:
+
+```console
+$ filenget testdata https://drive.filen.io/f/<uuid>#<key>
+[*] hello.txt: fetching 31 bytes in 1 chunk(s)
+[*] chunks.bin: fetching 3145728 bytes in 3 chunk(s)
+[*] sub/world.txt: fetching 31 bytes in 1 chunk(s)
 ```
-filenget <directory> <link>...
-filenget --version
+
+Paste the whole link from Filen, including the key after `#` or `%23`. An empty subfolder is not created. A link whose owner has turned downloads off is refused, as Filen's own apps refuse it.
+
+### Fetch it again
+
+Run the same command again to pick up whatever an earlier run did not reach. A file already there is left alone:
+
+```console
+$ filenget testdata https://drive.filen.io/f/<uuid>#<key>
+[*] hello.txt: already present
+[*] chunks.bin: already present
+[*] sub/world.txt: already present
 ```
 
-A link is a Filen public share link to a file or a folder, in any shape Filen's apps write one. A folder link fetches every file in the folder and its subfolders, recreating the subfolders beneath the directory. An empty subfolder is not created.
+filenget writes each file to a `.part` file, and renames it only once every chunk has arrived and the size matches the share. A file interrupted part-way through is fetched again from the start. A file at the destination whose size differs from the shared one is reported as a failure, not replaced.
 
-| Link | File | Folder | Written by |
-|---|---|---|---|
-| `https://app.filen.io/#/d/<uuid>%23<key>` | `d` | `f` | the [web app][eras], [mobile app][mobile] and [Filen CLI][cli] |
-| `https://app.filen.io/f/<uuid>#<key>` | `f` | `d` | the [new web app][eras] |
-| `https://drive.filen.io/d/<uuid>#<key>` | `d` | `f` | the [original web app][original] |
+### Fetch in a script
 
-The new web app [swaps the letters][eras]. Its links are the only ones with the route in the path and a hex-encoded key, which is how filenget tells them apart.
+Progress goes to stderr and stdout stays empty, so a script can rely on the exit code alone. filenget attempts every link and file, reports the failures together, and exits with 1 if any failed. Interrupted with Ctrl-C, it exits with 130 and no message:
 
-[eras]: https://github.com/FilenCloudDienste/filen-ts/blob/09b67ce19a2582ceaec1f1dc4681cf3e6daa304c/packages/filen-web/src/features/publicLinks/lib/format.logic.ts#L13-L24
-[mobile]: https://github.com/FilenCloudDienste/filen-ts/blob/09b67ce19a2582ceaec1f1dc4681cf3e6daa304c/packages/filen-mobile/src/lib/sdkUnwrap.ts#L441-L449
-[cli]: https://github.com/FilenCloudDienste/filen-rs/blob/eb93d283609a9730f54fa591dce4774d4883d00e/filen-cli/src/commands/public_links_cmds.rs#L1170-L1176
-[original]: https://github.com/FilenCloudDienste/filen-rs/blob/eb93d283609a9730f54fa591dce4774d4883d00e/filen-cli/src/commands/transfer_cmds.rs#L1218-L1222
-
-A file already at the destination is left alone, so running the same command again picks up whatever a previous run did not reach; a file interrupted part-way through is fetched again from the start. One whose size differs from the shared file is reported as a failure rather than replaced. Each download is written to a `.part` file and renamed only once every chunk has arrived and the decrypted byte count matches the size the metadata promised, so a partial file is never mistaken for a complete one.
-
-A file that fails does not abandon the ones behind it: every link is attempted and the failures reported together. Chunks are fetched several at a time, and any request to Filen lost to a dropped connection or a server-side error is retried.
-
-One line per file goes to stderr and stdout stays empty, so `filenget testdata <link> > out.txt` leaves `out.txt` empty and a script can rely on the exit code alone.
-
-| Code | Meaning |
-|---|---|
-| 0 | every file was downloaded or already present |
-| 1 | a failure, with a message on stderr |
-| 130 | interrupted with Ctrl-C, no message |
-
-### Examples
-
-```bash
-# Fetch everything behind a folder link into ./testdata
-filenget testdata https://app.filen.io/#/f/<uuid>%23<key>
-
+```sh
 # Fetch a single file
 filenget testdata https://app.filen.io/#/d/<uuid>%23<key>
 
-# Fetch several links into the same directory
-filenget testdata https://app.filen.io/#/f/<uuid>%23<key> https://app.filen.io/#/d/<uuid>%23<key>
+# Fetch several links into the same directory, stopping the script if any file fails
+filenget testdata https://app.filen.io/#/f/<uuid>%23<key> https://app.filen.io/#/d/<uuid>%23<key> || exit 1
 ```
 
-### Shell completion
+Chunks are fetched several at a time, and a request lost to a dropped connection or a server error is retried.
 
-`filenget completion <bash|zsh|fish|powershell>` prints the completion script for a shell. Where it is installed is up to you; the installer scripts deliberately leave it alone.
+### When the key is wrong
 
-## Supported shares
+A key that is wrong, or cut short, fails before anything is written:
 
-Only version 2 metadata and file data are implemented, which is what Filen's SDK describes for the links in circulation. Version 3 exists there, with hex keys and a `003` marker, and a share using it is rejected by name rather than guessed at. Password-protected links are not supported, and are rejected by name too. A link whose owner has turned downloads off is refused, as Filen's own apps refuse it.
+```console
+$ filenget testdata https://drive.filen.io/f/<uuid>#<wrong-key>
+[!] folder link "<uuid>": decrypt: cipher: message authentication failed
+```
 
-The implementation follows Filen's open-source SDK, `filen-sdk-rs/src/crypto/v2.rs` in [FilenCloudDienste/filen-rs](https://github.com/FilenCloudDienste/filen-rs). Metadata is decrypted with AES-256-GCM under a key stretched by PBKDF2-SHA512, and each chunk with AES-256-GCM under the file's own key. GCM authenticates before it returns anything, so the wrong key fails outright rather than writing a file of rubbish.
+Copy the whole link again from Filen.
+
+Run `filenget --help` for every command and flag.
+
+## Development
+
+filenget needs the Go version named in `go.mod`. `make help` lists every target. Before you push, run everything CI runs:
+
+```sh
+make ci
+```
+
+`make test_integration` also runs the tests against Filen's live public-link API, which CI never does. They are skipped unless `FILENGET_TEST_NETWORK` is set to any value.
+
+## Credits
+
+The decryption follows Filen's open-source SDK, `filen-sdk-rs/src/crypto/v2.rs` in [FilenCloudDienste/filen-rs](https://github.com/FilenCloudDienste/filen-rs). The metadata is decrypted with AES-256-GCM under a key stretched by PBKDF2-SHA512, and each chunk with AES-256-GCM under the file's own key.
+
+## Disclaimer
+
+filenget is an independent project. It is not affiliated with, authorised by or endorsed by Filen.
