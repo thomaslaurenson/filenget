@@ -53,6 +53,15 @@ type Link struct {
 //
 // Only the last swaps the letters, and it is the only one that both keeps its
 // route in the path and hex-encodes its key, which is how it is told apart.
+//
+// The first is the original web app's, the second the web app's, mobile app's
+// and Filen CLI's, and the third the new web app's. Filen's own code writes
+// them here:
+//
+//	https://github.com/FilenCloudDienste/filen-rs/blob/eb93d283609a9730f54fa591dce4774d4883d00e/filen-cli/src/commands/transfer_cmds.rs#L1218-L1222
+//	https://github.com/FilenCloudDienste/filen-ts/blob/09b67ce19a2582ceaec1f1dc4681cf3e6daa304c/packages/filen-web/src/features/publicLinks/lib/format.logic.ts#L13-L24
+//	https://github.com/FilenCloudDienste/filen-ts/blob/09b67ce19a2582ceaec1f1dc4681cf3e6daa304c/packages/filen-mobile/src/lib/sdkUnwrap.ts#L441-L449
+//	https://github.com/FilenCloudDienste/filen-rs/blob/eb93d283609a9730f54fa591dce4774d4883d00e/filen-cli/src/commands/public_links_cmds.rs#L1170-L1176
 func ParseLink(raw string) (Link, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
