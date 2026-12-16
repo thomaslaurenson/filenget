@@ -85,29 +85,32 @@ func TestDownloadRejectsUnsupportedDataVersion(t *testing.T) {
 func TestDownloadLeavesNothingBehindOnFailure(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name    string
-		corrupt func(f *File)
-		want    string
+		name     string
+		corrupt  func(f *File)
+		wantErr  error
+		wantText string
 	}{
 		{
-			name:    "a chunk the egest does not have",
-			corrupt: func(f *File) { f.Chunks++ },
-			want:    "404",
+			// The status is carried as text, for the user to read, and
+			// nothing in the package acts on it
+			name:     "a chunk the egest does not have",
+			corrupt:  func(f *File) { f.Chunks++ },
+			wantText: "404",
 		},
 		{
 			name:    "the wrong file key",
 			corrupt: func(f *File) { f.Key = strings.Repeat("z", keyLength) },
-			want:    "decrypt",
+			wantErr: errDecrypt,
 		},
 		{
 			name:    "a chunk that comes back short",
 			corrupt: func(f *File) { f.Size-- },
-			want:    "expected",
+			wantErr: errSizeMismatch,
 		},
 		{
 			name:    "more chunks than the size could fill",
 			corrupt: func(f *File) { f.Size += 100 },
-			want:    "cannot hold",
+			wantErr: errTooFewChunks,
 		},
 	}
 	for _, tc := range tests {
@@ -125,8 +128,11 @@ func TestDownloadLeavesNothingBehindOnFailure(t *testing.T) {
 			if err == nil {
 				t.Fatal("Download returned nil error")
 			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %v, want it to mention %q", err, tc.want)
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Errorf("error = %v, want %v", err, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("error = %v, want it to mention %q", err, tc.wantText)
 			}
 			// Nothing at the destination and no leftover .part: a later run must
 			// not mistake a half-written file for a complete one.
@@ -282,8 +288,8 @@ func TestDownloadRejectsChunksThatCannotHoldTheSize(t *testing.T) {
 	if err == nil {
 		t.Fatal("Download returned nil error")
 	}
-	if !strings.Contains(err.Error(), "cannot hold") {
-		t.Errorf("error = %v, want it to report the impossible chunk count", err)
+	if !errors.Is(err, errTooFewChunks) {
+		t.Errorf("error = %v, want %v", err, errTooFewChunks)
 	}
 	assertNoPartFile(t, target)
 }
@@ -374,8 +380,8 @@ func TestDownloadRejectsAnOversizedChunk(t *testing.T) {
 	if err == nil {
 		t.Fatal("Download returned nil error")
 	}
-	if !strings.Contains(err.Error(), "larger than a chunk") {
-		t.Errorf("error = %v, want it to report the oversized body", err)
+	if !errors.Is(err, errOversizedChunk) {
+		t.Errorf("error = %v, want %v", err, errOversizedChunk)
 	}
 	assertNoPartFile(t, target)
 }

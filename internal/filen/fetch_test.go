@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -239,8 +240,8 @@ func TestFetchRejectsUnusableName(t *testing.T) {
 	if err == nil {
 		t.Fatal("Fetch returned nil error")
 	}
-	if !strings.Contains(err.Error(), "not usable") {
-		t.Errorf("error = %v, want it to name the unusable file name", err)
+	if !errors.Is(err, errUnusablePath) {
+		t.Errorf("error = %v, want %v", err, errUnusablePath)
 	}
 }
 
@@ -301,8 +302,8 @@ func TestFetchRejectsUnusableFolderName(t *testing.T) {
 			dir := filepath.Join(parent, "dest")
 
 			err := newTestClient(server).Fetch(t.Context(), &bytes.Buffer{}, dir, []string{shareLink(testFolderKey)})
-			if err == nil || !strings.Contains(err.Error(), "not usable") {
-				t.Errorf("Fetch error = %v, want it to name the unusable path", err)
+			if !errors.Is(err, errUnusablePath) {
+				t.Errorf("Fetch error = %v, want %v", err, errUnusablePath)
 			}
 			if _, err := os.Stat(filepath.Join(parent, "escaped.bin")); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("a file was written outside the destination (stat: %v)", err)
@@ -329,8 +330,8 @@ func TestFetchCarriesOnPastAFailedFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("Fetch returned nil error")
 	}
-	if !strings.Contains(err.Error(), "not usable") {
-		t.Errorf("error = %v, want it to name the unusable file", err)
+	if !errors.Is(err, errUnusablePath) {
+		t.Errorf("error = %v, want %v", err, errUnusablePath)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, "good.bin"))
 	if err != nil {
@@ -367,8 +368,8 @@ func TestFetchReportsEveryFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("Fetch returned nil error")
 	}
-	if got := strings.Count(err.Error(), "not usable"); got != 2 {
-		t.Errorf("error named %d failures, want 2: %v", got, err)
+	if got := countIs(err, errUnusablePath); got != 2 {
+		t.Errorf("error holds %d unusable paths, want 2: %v", got, err)
 	}
 }
 
@@ -391,7 +392,27 @@ func TestFetchReportsAnUnstatableDestination(t *testing.T) {
 	if err == nil {
 		t.Fatal("fetchOne returned nil error")
 	}
-	if !strings.Contains(err.Error(), "stat") {
-		t.Errorf("error = %v, want it to report the stat failure", err)
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "stat" {
+		t.Errorf("error = %v, want the stat failure", err)
 	}
+}
+
+// countIs counts the errors in err's tree that are target itself, so each
+// failure errors.Join collected is counted once however it was wrapped.
+func countIs(err, target error) int {
+	switch e := err.(type) {
+	case nil:
+		return 0
+	case interface{ Unwrap() []error }:
+		n := 0
+		for _, child := range e.Unwrap() {
+			n += countIs(child, target)
+		}
+		return n
+	}
+	if err == target {
+		return 1
+	}
+	return countIs(errors.Unwrap(err), target)
 }

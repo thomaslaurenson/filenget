@@ -164,6 +164,7 @@ func TestFilesWrongKey(t *testing.T) {
 	if err == nil {
 		t.Fatal("Files with the wrong key returned nil error")
 	}
+	// The message is the check: it is what tells the user which link failed
 	if !strings.Contains(err.Error(), "share") {
 		t.Errorf("error = %v, want it to name the link", err)
 	}
@@ -204,6 +205,8 @@ func TestFilesReportsGatewayFailure(t *testing.T) {
 			if err == nil {
 				t.Fatal("Files returned nil error")
 			}
+			// The message is the check: the API's words and the HTTP status are
+			// carried as text for the user, and nothing acts on them
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error = %v, want it to mention %q", err, tc.want)
 			}
@@ -554,6 +557,8 @@ func TestFilesRejectsUnreadableFileLinkMetadata(t *testing.T) {
 			if err == nil {
 				t.Fatal("Files returned nil error")
 			}
+			// The message is the check: it names which field of the metadata
+			// could not be read, and nothing acts on that but the user
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error = %v, want it to mention %q", err, tc.want)
 			}
@@ -722,8 +727,8 @@ func TestFilesReportsAReplyCarryingNoData(t *testing.T) {
 			if err == nil {
 				t.Fatal("Files returned nil error")
 			}
-			if !strings.Contains(err.Error(), "no data") {
-				t.Errorf("error = %v, want it to report the empty reply", err)
+			if !errors.Is(err, errNoData) {
+				t.Errorf("error = %v, want %v", err, errNoData)
 			}
 		})
 	}

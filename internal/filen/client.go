@@ -45,6 +45,9 @@ var ErrPasswordProtected = errors.New("password-protected links are not supporte
 // than an access control. It is honoured the way Filen's own apps honour it.
 var ErrDownloadsDisabled = errors.New("the owner has turned downloads off for this link")
 
+// errNoData reports an API reply that claims success but carries nothing.
+var errNoData = errors.New("reply carried no data")
+
 // File is one file behind a share link: its decrypted name and size, the
 // folders above it, the key its chunks are encrypted with, and where those
 // chunks are served from.
@@ -438,7 +441,7 @@ func (c *Client) postOnce(ctx context.Context, path string, payload []byte) (jso
 	// A success carrying no data would otherwise reach the caller as a complaint
 	// about truncated JSON, which names neither the endpoint nor what was wrong.
 	if len(envelope.Data) == 0 || bytes.Equal(envelope.Data, []byte("null")) {
-		return nil, false, fmt.Errorf("post %q: reply carried no data", path)
+		return nil, false, fmt.Errorf("post %q: %w", path, errNoData)
 	}
 	return envelope.Data, false, nil
 }

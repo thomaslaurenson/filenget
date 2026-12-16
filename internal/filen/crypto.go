@@ -36,6 +36,10 @@ const (
 // uses it fails by name instead.
 var ErrUnsupportedVersion = errors.New("unsupported version")
 
+// errDecrypt reports data that does not decrypt under the key given, which is
+// what a wrong key looks like.
+var errDecrypt = errors.New("decrypt")
+
 // decryptMetadata decodes a version 2 metadata string: the marker "002", a
 // twelve-character nonce, then base64 of the ciphertext with its tag appended.
 //
@@ -92,7 +96,7 @@ func gcmOpen(key, nonce, ciphertext []byte) ([]byte, error) {
 	if err != nil {
 		// GCM authenticates before it returns anything, so a wrong key fails
 		// here rather than handing back bytes that look decrypted.
-		return nil, fmt.Errorf("decrypt: %w", err)
+		return nil, fmt.Errorf("%w: %w", errDecrypt, err)
 	}
 	return plaintext, nil
 }
