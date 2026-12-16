@@ -170,6 +170,8 @@ func TestParseLinkKeepsTheKeyOutOfErrors(t *testing.T) {
 			if err == nil {
 				t.Fatalf("ParseLink(%q) returned nil error", tc.raw)
 			}
+			// The message is the check: an error is printed, so the key must
+			// never be in it
 			if strings.Contains(err.Error(), key) {
 				t.Errorf("ParseLink(%q) error %q carries the key", tc.raw, err)
 			}

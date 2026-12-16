@@ -21,6 +21,10 @@ var errNameTaken = errors.New("another file in this run has the same name")
 // the file the share holds.
 var errNotTheSharedFile = errors.New("already exists and differs from the file in the share")
 
+// errUnusablePath reports a file whose name, or a folder's above it, cannot be
+// used as it is spelled without escaping the destination or colliding.
+var errUnusablePath = errors.New("not usable")
+
 // Fetch downloads every file behind each link into dir, leaving alone any file
 // already there, and writes one line per file to progress.
 //
@@ -83,7 +87,7 @@ func (c *Client) fetchOne(ctx context.Context, progress io.Writer, dir string, f
 	// files in one share land on the same name. Each is checked on its own,
 	// since a folder named ".." is as much an escape as a file named so.
 	if !usableName(f.Name) || slices.ContainsFunc(f.Dir, func(name string) bool { return !usableName(name) }) {
-		return nil, fmt.Errorf("file path %q is not usable", f.Path())
+		return nil, fmt.Errorf("file path %q is %w", f.Path(), errUnusablePath)
 	}
 	target := filepath.Join(append(append([]string{dir}, f.Dir...), f.Name)...)
 	// Only absence means there is work to do. Any other answer is a fault worth

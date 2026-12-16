@@ -35,6 +35,17 @@ const (
 	maxChunkBody = protocolChunkSize + nonceLength + tagLength
 )
 
+var (
+	// errTooFewChunks reports a file whose metadata lists fewer chunks than
+	// its size needs.
+	errTooFewChunks = errors.New("too few chunks")
+	// errSizeMismatch reports a file whose chunks decrypt to a size other
+	// than the one its metadata promised.
+	errSizeMismatch = errors.New("wrong size")
+	// errOversizedChunk reports a chunk body larger than any chunk can be.
+	errOversizedChunk = errors.New("larger than a chunk can be")
+)
+
 // Download writes f's decrypted bytes to path, through a ".part" file renamed
 // only once every chunk has arrived and the byte count matches the size the
 // metadata promised. An interrupted run therefore leaves nothing at path that a
@@ -44,7 +55,7 @@ func (c *Client) Download(ctx context.Context, f File, path string) error {
 		return fmt.Errorf("%q: file data version %d: %w", f.Path(), f.Version, ErrUnsupportedVersion)
 	}
 	if !chunksHoldSize(f.Chunks, f.Size, c.chunkSize) {
-		return fmt.Errorf("%q: %d chunk(s) cannot hold %d bytes", f.Path(), f.Chunks, f.Size)
+		return fmt.Errorf("%q: %w: %d chunk(s) cannot hold %d bytes", f.Path(), errTooFewChunks, f.Chunks, f.Size)
 	}
 	part, err := c.writeChunks(ctx, f, path)
 	if err != nil {
@@ -169,7 +180,7 @@ func (c *Client) writeChunks(ctx context.Context, f File, path string) (_ string
 		if cerr := ctx.Err(); cerr != nil {
 			return "", fmt.Errorf("%q: %w", f.Path(), cerr)
 		}
-		return "", fmt.Errorf("%q: decrypted %d bytes, expected %d", f.Path(), written, f.Size)
+		return "", fmt.Errorf("%q: %w: decrypted %d bytes, expected %d", f.Path(), errSizeMismatch, written, f.Size)
 	}
 	// Flushed before the rename, so a crash cannot leave a short file under the
 	// final name, which a later run would take as complete.
@@ -231,7 +242,7 @@ func (c *Client) fetchChunk(ctx context.Context, f File, index int) ([]byte, boo
 		return nil, ctx.Err() == nil, fmt.Errorf("%q: chunk %d: %w", f.Path(), index, err)
 	}
 	if len(body) > maxChunkBody {
-		return nil, false, fmt.Errorf("%q: chunk %d: larger than a chunk can be", f.Path(), index)
+		return nil, false, fmt.Errorf("%q: chunk %d: %w", f.Path(), index, errOversizedChunk)
 	}
 	return body, false, nil
 }
